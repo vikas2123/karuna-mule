@@ -1,0 +1,127 @@
+#%RAML 1.0 Library
+
+types:
+  CreateProductRequest:
+    description: Payload to create a new product
+    type: object
+    properties:
+      productId:
+        type: string
+        description: Unique product ID (max 12 chars, must start with P followed by 11 digits)
+        pattern: "^P[0-9]{11}$"
+        maxLength: 12
+        required: true
+      productName:
+        type: string
+        description: Name of the product
+        maxLength: 255
+        required: true
+      productCode:
+        type: string
+        description: Product code (e.g. XYZ12345). Cannot be changed after creation.
+        pattern: "^[A-Z0-9]{4,10}$"
+        required: true
+      description:
+        type: string
+        description: Text description of the product
+        maxLength: 1000
+        required: false
+      currencyCode:
+        type: string
+        description: ISO 4217 currency code (default USD)
+        pattern: "^[A-Z]{3}$"
+        default: USD
+        required: false
+      productPrice:
+        type: number
+        description: Product price (up to 2 decimal places)
+        minimum: 0
+        required: true
+
+  UpdateProductRequest:
+    description: Payload to update an existing product (productCode cannot be updated)
+    type: object
+    properties:
+      productName:
+        type: string
+        maxLength: 255
+        required: false
+      description:
+        type: string
+        maxLength: 1000
+        required: false
+      currencyCode:
+        type: string
+        pattern: "^[A-Z]{3}$"
+        required: false
+      productPrice:
+        type: number
+        minimum: 0
+        required: false
+
+  Product:
+    description: Product object returned in responses
+    type: object
+    properties:
+      productId:
+        type: string
+      productName:
+        type: string
+      productCode:
+        type: string
+      description:
+        type: string
+      currencyCode:
+        type: string
+      productPrice:
+        type: number
+      convertedCurrencyCode:
+        type: string
+        required: false
+      convertedPrice:
+        type: number
+        required: false
+
+  ProductListResponse:
+    description: Paginated list of products
+    type: object
+    properties:
+      totalRecords:
+        type: integer
+      pageSize:
+        type: integer
+      offset:
+        type: integer
+      products:
+        type: Product[]
+
+  CreateProductResponse:
+    type: object
+    properties:
+      message:
+        type: string
+      productId:
+        type: string
+      salesforceId:
+        type: string
+
+  SuccessResponse:
+    type: object
+    properties:
+      message:
+        type: string
+      productId:
+        type: string
+
+  ErrorResponse:
+    type: object
+    properties:
+      errorCode:
+        type: string
+      message:
+        type: string
+      details:
+        type: string
+        required: false
+      timestamp:
+        type: string

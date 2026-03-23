@@ -1,0 +1,258 @@
+#%RAML 1.0
+title: Product Pricing API
+version: v1
+baseUri: https://{env}.product-pricing-api.com/{version}
+baseUriParameters:
+  env:
+    description: Environment (dev, staging, prod)
+    default: dev
+mediaType: application/json
+
+securitySchemes:
+  clientIdEnforcement:
+    type: Pass Through
+    describedBy:
+      headers:
+        client_id:
+          description: Client ID for application identification
+          type: string
+          required: true
+        client_secret:
+          description: Client Secret for application authentication
+          type: string
+          required: true
+
+traits:
+  pageable:
+    queryParameters:
+      limit:
+        description: Number of records to return per page
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 10
+        required: false
+      offset:
+        description: Starting record index (0-based)
+        type: integer
+        minimum: 0
+        default: 0
+        required: false
+  currencyAware:
+    queryParameters:
+      currencyCode:
+        description: Currency code to convert prices to (e.g. INR, EUR, GBP)
+        type: string
+        minLength: 3
+        maxLength: 3
+        pattern: "^[A-Z]{3}$"
+        default: USD
+        required: false
+
+types:
+  ProductRequest:
+    type: object
+    properties:
+      productId:
+        type: string
+        description: Unique external product ID (max 12 chars, format P00000000000)
+        maxLength: 12
+        pattern: "^P[0-9]{11}$"
+        required: true
+      productName:
+        type: string
+        description: Product display name
+        maxLength: 255
+        required: true
+      productCode:
+        type: string
+        description: Product code (e.g. XYZ12345)
+        pattern: "^[A-Z0-9]{3,20}$"
+        required: true
+      description:
+        type: string
+        description: Text description of the product
+        maxLength: 1000
+        required: false
+      currencyCode:
+        type: string
+        description: Currency code for the product price (default USD)
+        minLength: 3
+        maxLength: 3
+        pattern: "^[A-Z]{3}$"
+        default: USD
+        required: true
+      productPrice:
+        type: number
+        description: Product price (up to 2 decimal places)
+        minimum: 0
+        required: true
+
+  ProductUpdateRequest:
+    type: object
+    description: Fields allowed for update (productCode NOT allowed to be updated)
+    properties:
+      productName:
+        type: string
+        maxLength: 255
+        required: false
+      description:
+        type: string
+        maxLength: 1000
+        required: false
+      currencyCode:
+        type: string
+        minLength: 3
+        maxLength: 3
+        pattern: "^[A-Z]{3}$"
+        required: false
+      productPrice:
+        type: number
+        minimum: 0
+        required: false
+
+  ProductResponse:
+    type: object
+    properties:
+      productId: string
+      productName: string
+      productCode: string
+      description: string
+      currencyCode: string
+      productPrice:
+        type: number
+        description: Price in the requested currency (up to 2 decimal places)
+      originalCurrencyCode: string
+      originalPrice: number
+      salesforceId: string
+
+  ProductListResponse:
+    type: object
+    properties:
+      totalRecords: integer
+      pageSize: integer
+      pageOffset: integer
+      currencyCode: string
+      products:
+        type: array
+        items: ProductResponse
+
+  ErrorResponse:
+    type: object
+    properties:
+      errorCode: string
+      message: string
+      details:
+        type: string
+        required: false
+      timestamp: string
+      correlationId: string
+
+/products:
+  description: Product management endpoints
+  post:
+    description: Create a new product in Salesforce
+    body:
+      application/json:
+        type: ProductRequest
+    responses:
+      201:
+        body:
+          application/json:
+            type: ProductResponse
+      400:
+        body:
+          application/json:
+            type: ErrorResponse
+      409:
+        body:
+          application/json:
+            type: ErrorResponse
+      500:
+        body:
+          application/json:
+            type: ErrorResponse
+
+  get:
+    description: Get all products with optional currency conversion and pagination
+    queryParameters:
+      limit:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 10
+        required: false
+      offset:
+        type: integer
+        minimum: 0
+        default: 0
+        required: false
+      currencyCode:
+        type: string
+        minLength: 3
+        maxLength: 3
+        pattern: "^[A-Z]{3}$"
+        default: USD
+        required: false
+    responses:
+      200:
+        body:
+          application/json:
+            type: ProductListResponse
+      400:
+        body:
+          application/json:
+            type: ErrorResponse
+      500:
+        body:
+          application/json:
+            type: ErrorResponse
+
+  /{productId}:
+    uriParameters:
+      productId:
+        type: string
+        pattern: "^P[0-9]{11}$"
+        maxLength: 12
+
+    put:
+      description: Update an existing product
+      body:
+        application/json:
+          type: ProductUpdateRequest
+      responses:
+        200:
+          body:
+            application/json:
+              type: ProductResponse
+        400:
+          body:
+            application/json:
+              type: ErrorResponse
+        404:
+          body:
+            application/json:
+              type: ErrorResponse
+        500:
+          body:
+            application/json:
+              type: ErrorResponse
+
+    delete:
+      description: Delete a product by product ID
+      responses:
+        200:
+          body:
+            application/json:
+              properties:
+                message: string
+                productId: string
+                deletedAt: string
+        404:
+          body:
+            application/json:
+              type: ErrorResponse
+        500:
+          body:
+            application/json:
+              type: ErrorResponse

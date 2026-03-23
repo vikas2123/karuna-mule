@@ -1,0 +1,27 @@
+{
+  "totalRecords": 2,
+  "pageSize": 10,
+  "offset": 0,
+  "products": [
+    {
+      "productId": "P00000000001",
+      "productName": "Wireless Headphones Pro",
+      "productCode": "WHP12345",
+      "description": "High-quality wireless headphones with noise cancellation",
+      "currencyCode": "USD",
+      "productPrice": 199.99,
+      "convertedCurrencyCode": "INR",
+      "convertedPrice": 16699.17
+    },
+    {
+      "productId": "P00000000002",
+      "productName": "Smart Watch Ultra",
+      "productCode": "SWU98765",
+      "description": "Advanced smartwatch with health monitoring",
+      "currencyCode": "USD",
+      "productPrice": 299.99,
+      "convertedCurrencyCode": "INR",
+      "convertedPrice": 25049.17
+    }
+  ]
+}

@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:apikit="http://www.mulesoft.org/schema/mule/mule-apikit"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core       https://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http       https://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/mule-apikit https://www.mulesoft.org/schema/mule/mule-apikit/current/mule-apikit.xsd">
+
+    <!-- ============================================================
+         APIkit Router Configuration
+         ============================================================ -->
+    <apikit:config name="Product_Pricing_API_Config"
+                   doc:name="APIkit Config"
+                   raml="api/product-pricing-api.raml"
+                   outboundHeadersMapName="outboundHeaders"
+                   httpStatusVarName="httpStatus"/>
+
+    <!-- ============================================================
+         Main HTTP Listener and APIkit Router
+         ============================================================ -->
+    <flow name="product-pricing-api-main-flow" doc:name="Product Pricing API Main Flow">
+        <http:listener
+            config-ref="HTTP_Listener_Config"
+            path="/api/v1/*"
+            doc:name="HTTP Listener">
+            <http:response statusCode="#[vars.httpStatus default 200]">
+                <http:headers>#[vars.outboundHeaders default {}]</http:headers>
+            </http:response>
+            <http:error-response statusCode="#[vars.httpStatus default 500]">
+                <http:body>#[payload]</http:body>
+                <http:headers>#[vars.outboundHeaders default {}]</http:headers>
+            </http:error-response>
+        </http:listener>
+
+        <!-- Correlation ID for tracing -->
+        <set-variable
+            variableName="correlationId"
+            value="#[correlationId]"
+            doc:name="Set Correlation ID"/>
+
+        <!-- Structured Request Logging -->
+        <logger
+            level="INFO"
+            doc:name="Log Incoming Request"
+            message='#["[REQUEST] correlationId=" ++ vars.correlationId ++ " method=" ++ attributes.method ++ " path=" ++ attributes.requestPath ++ " clientIP=" ++ (attributes.headers["x-forwarded-for"] default "unknown")]'/>
+
+        <apikit:router config-ref="Product_Pricing_API_Config" doc:name="APIkit Router"/>
+    </flow>
+
+    <!-- ============================================================
+         APIkit Console (Disable in Production)
+         ============================================================ -->
+    <flow name="product-pricing-api-console-flow" doc:name="API Console Flow">
+        <http:listener config-ref="HTTP_Listener_Config"
+                       path="/api/v1/console/*"
+                       doc:name="API Console Listener"/>
+        <apikit:console config-ref="Product_Pricing_API_Config" doc:name="APIkit Console"/>
+    </flow>
+
+    <!-- ============================================================
+         POST /products - Create Product
+         ============================================================ -->
+    <flow name="post:\products:application\json:Product_Pricing_API_Config"
+          doc:name="Create Product Flow">
+
+        <logger level="INFO" doc:name="Log Create Request"
+            message='#["[CREATE-PRODUCT] correlationId=" ++ vars.correlationId ++ " body=" ++ write(payload, "application/json")]'/>
+
+        <!-- Validate productCode not attempted to be set via update path -->
+        <flow-ref name="validate-product-request-sub-flow" doc:name="Validate Request"/>
+
+        <!-- Call Create Product sub-flow -->
+        <flow-ref name="create-product-sub-flow" doc:name="Create Product in Salesforce"/>
+
+        <!-- Set 201 status -->
+        <set-variable variableName="httpStatus" value="201" doc:name="Set HTTP 201"/>
+
+        <logger level="INFO" doc:name="Log Create Success"
+            message='#["[CREATE-PRODUCT-SUCCESS] correlationId=" ++ vars.correlationId ++ " productId=" ++ (payload.productId default "N/A")]'/>
+    </flow>
+
+    <!-- ============================================================
+         GET /products - Get All Products
+         ============================================================ -->
+    <flow name="get:\products:Product_Pricing_API_Config"
+          doc:name="Get All Products Flow">
+
+        <logger level="INFO" doc:name="Log Get All Request"
+            message='#["[GET-ALL-PRODUCTS] correlationId=" ++ vars.correlationId ++ " limit=" ++ (attributes.queryParams.limit default "10") ++ " offset=" ++ (attributes.queryParams.offset default "0") ++ " currency=" ++ (attributes.queryParams.currencyCode default "USD")]'/>
+
+        <flow-ref name="get-all-products-sub-flow" doc:name="Get All Products"/>
+
+        <logger level="INFO" doc:name="Log Get All Success"
+            message='#["[GET-ALL-PRODUCTS-SUCCESS] correlationId=" ++ vars.correlationId ++ " count=" ++ sizeOf(payload.products default [])]'/>
+    </flow>
+
+    <!-- ============================================================
+         PUT /products/{productId} - Update Product
+         ============================================================ -->
+    <flow name="put:\products\(productId):application\json:Product_Pricing_API_Config"
+          doc:name="Update Product Flow">
+
+        <logger level="INFO" doc:name="Log Update Request"
+            message='#["[UPDATE-PRODUCT] correlationId=" ++ vars.correlationId ++ " productId=" ++ attributes.uriParams.productId]'/>
+
+        <!-- Reject if productCode is in request body -->
+        <choice doc:name="Check for productCode in body">
+            <when expression="#[payload.productCode != null]">
+                <raise-error type="PRODUCT:INVALID_FIELD"
+                    description="productCode cannot be updated. Please remove the productCode field from the request."/>
+            </when>
+            <otherwise>
+                <logger level="DEBUG" doc:name="ProductCode check passed" message="productCode not in update body — OK"/>
+            </otherwise>
+        </choice>
+
+        <flow-ref name="update-product-sub-flow" doc:name="Update Product in Salesforce"/>
+
+        <logger level="INFO" doc:name="Log Update Success"
+            message='#["[UPDATE-PRODUCT-SUCCESS] correlationId=" ++ vars.correlationId ++ " productId=" ++ attributes.uriParams.productId]'/>
+    </flow>
+
+    <!-- ============================================================
+         DELETE /products/{productId} - Delete Product
+         ============================================================ -->
+    <flow name="delete:\products\(productId):Product_Pricing_API_Config"
+          doc:name="Delete Product Flow">
+
+        <logger level="INFO" doc:name="Log Delete Request"
+            message='#["[DELETE-PRODUCT] correlationId=" ++ vars.correlationId ++ " productId=" ++ attributes.uriParams.productId]'/>
+
+        <flow-ref name="delete-product-sub-flow" doc:name="Delete Product from Salesforce"/>
+
+        <logger level="INFO" doc:name="Log Delete Success"
+            message='#["[DELETE-PRODUCT-SUCCESS] correlationId=" ++ vars.correlationId ++ " productId=" ++ attributes.uriParams.productId]'/>
+    </flow>
+
+</mule>

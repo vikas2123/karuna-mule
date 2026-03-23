@@ -1,0 +1,201 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core    https://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http    https://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/ee/core https://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!-- ============================================================
+         GLOBAL ERROR HANDLER
+         ============================================================ -->
+    <error-handler name="Global_Error_Handler" doc:name="Global Error Handler">
+
+        <!-- 400 - Bad Request (APIkit / Validation) -->
+        <on-error-propagate
+            type="APIKIT:BAD_REQUEST, MULE:EXPRESSION, VALIDATION:INVALID_VALUE, VALIDATION:INVALID_BOOLEAN,
+                  VALIDATION:NULL, VALIDATION:NOT_EMPTY_COLLECTION, VALIDATION:SIZE, VALIDATION:MATCHES_REGEX,
+                  VALIDATION:IS_TRUE, PRODUCT:INVALID_FIELD"
+            doc:name="Handle 400 Bad Request"
+            logException="true">
+            <set-variable variableName="httpStatus" value="400" doc:name="Set 400 Status"/>
+            <ee:transform doc:name="Build 400 Error Response">
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    errorCode: "BAD_REQUEST",
+    message: "Invalid request. " ++ (error.description default error.detailedDescription default "Validation failed."),
+    details: error.cause.message default null,
+    timestamp: now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+    correlationId: correlationId
+}]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+            <logger level="WARN" doc:name="Log 400 Error"
+                message='#["[ERROR-400] correlationId=" ++ correlationId ++ " message=" ++ (error.description default "")]'/>
+        </on-error-propagate>
+
+        <!-- 404 - Not Found -->
+        <on-error-propagate
+            type="APIKIT:NOT_FOUND, PRODUCT:NOT_FOUND"
+            doc:name="Handle 404 Not Found"
+            logException="false">
+            <set-variable variableName="httpStatus" value="404" doc:name="Set 404 Status"/>
+            <ee:transform doc:name="Build 404 Error Response">
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    errorCode: "NOT_FOUND",
+    message: error.description default "Resource not found.",
+    timestamp: now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+    correlationId: correlationId
+}]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+            <logger level="WARN" doc:name="Log 404 Error"
+                message='#["[ERROR-404] correlationId=" ++ correlationId ++ " message=" ++ (error.description default "")]'/>
+        </on-error-propagate>
+
+        <!-- 405 - Method Not Allowed -->
+        <on-error-propagate
+            type="APIKIT:METHOD_NOT_ALLOWED"
+            doc:name="Handle 405 Method Not Allowed"
+            logException="false">
+            <set-variable variableName="httpStatus" value="405" doc:name="Set 405 Status"/>
+            <ee:transform doc:name="Build 405 Error Response">
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    errorCode: "METHOD_NOT_ALLOWED",
+    message: "HTTP method not allowed on this resource.",
+    timestamp: now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+    correlationId: correlationId
+}]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+        </on-error-propagate>
+
+        <!-- 406 - Not Acceptable -->
+        <on-error-propagate
+            type="APIKIT:NOT_ACCEPTABLE"
+            doc:name="Handle 406 Not Acceptable"
+            logException="false">
+            <set-variable variableName="httpStatus" value="406" doc:name="Set 406 Status"/>
+            <ee:transform doc:name="Build 406 Error Response">
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    errorCode: "NOT_ACCEPTABLE",
+    message: "Requested media type is not supported. Use application/json.",
+    timestamp: now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+    correlationId: correlationId
+}]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+        </on-error-propagate>
+
+        <!-- 409 - Conflict (Duplicate) -->
+        <on-error-propagate
+            type="PRODUCT:DUPLICATE_KEY, PRODUCT:SF_CREATE_FAILED"
+            doc:name="Handle 409 Conflict"
+            logException="false">
+            <set-variable variableName="httpStatus" value="409" doc:name="Set 409 Status"/>
+            <ee:transform doc:name="Build 409 Error Response">
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    errorCode: "CONFLICT",
+    message: error.description default "A product with the same ID or code already exists.",
+    timestamp: now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+    correlationId: correlationId
+}]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+            <logger level="WARN" doc:name="Log 409 Error"
+                message='#["[ERROR-409] correlationId=" ++ correlationId ++ " message=" ++ (error.description default "")]'/>
+        </on-error-propagate>
+
+        <!-- 415 - Unsupported Media Type -->
+        <on-error-propagate
+            type="APIKIT:UNSUPPORTED_MEDIA_TYPE"
+            doc:name="Handle 415 Unsupported Media Type"
+            logException="false">
+            <set-variable variableName="httpStatus" value="415" doc:name="Set 415 Status"/>
+            <ee:transform doc:name="Build 415 Error Response">
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    errorCode: "UNSUPPORTED_MEDIA_TYPE",
+    message: "Content-Type must be application/json.",
+    timestamp: now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+    correlationId: correlationId
+}]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+        </on-error-propagate>
+
+        <!-- 503 - Currency API Failure -->
+        <on-error-propagate
+            type="HTTP:CONNECTIVITY, HTTP:TIMEOUT, HTTP:RESPONSE_VALIDATOR"
+            doc:name="Handle Currency API Failure"
+            logException="true">
+            <set-variable variableName="httpStatus" value="503" doc:name="Set 503 Status"/>
+            <ee:transform doc:name="Build 503 Error Response">
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    errorCode: "SERVICE_UNAVAILABLE",
+    message: "Currency conversion service is temporarily unavailable. Please try again later.",
+    details: error.description default null,
+    timestamp: now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+    correlationId: correlationId
+}]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+            <logger level="ERROR" doc:name="Log Currency Service Error"
+                message='#["[ERROR-503-CURRENCY] correlationId=" ++ correlationId ++ " cause=" ++ (error.cause.message default "")]'/>
+        </on-error-propagate>
+
+        <!-- 500 - Catch-all Internal Server Error -->
+        <on-error-propagate
+            type="ANY"
+            doc:name="Handle 500 Internal Server Error"
+            logException="true">
+            <set-variable variableName="httpStatus" value="500" doc:name="Set 500 Status"/>
+            <ee:transform doc:name="Build 500 Error Response">
+                <ee:message>
+                    <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    errorCode: "INTERNAL_SERVER_ERROR",
+    message: "An unexpected error occurred. Please contact support with the correlationId.",
+    details: error.description default null,
+    timestamp: now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+    correlationId: correlationId
+}]]></ee:set-payload>
+                </ee:message>
+            </ee:transform>
+            <logger level="ERROR" doc:name="Log 500 Error"
+                message='#["[ERROR-500] correlationId=" ++ correlationId ++ " type=" ++ error.errorType.identifier ++ " message=" ++ (error.description default "")]'/>
+        </on-error-propagate>
+
+    </error-handler>
+
+</mule>

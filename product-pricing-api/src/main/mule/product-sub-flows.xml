@@ -1,0 +1,526 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:salesforce="http://www.mulesoft.org/schema/mule/salesforce"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:validation="http://www.mulesoft.org/schema/mule/validation"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core        https://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/salesforce  https://www.mulesoft.org/schema/mule/salesforce/current/mule-salesforce.xsd
+        http://www.mulesoft.org/schema/mule/http        https://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/ee/core     https://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+        http://www.mulesoft.org/schema/mule/validation  https://www.mulesoft.org/schema/mule/validation/current/mule-validation.xsd">
+
+    <!-- ============================================================
+         VALIDATION SUB-FLOW
+         ============================================================ -->
+    <sub-flow name="validate-product-request-sub-flow" doc:name="Validate Product Request">
+
+        <!-- Validate productId format -->
+        <validation:matches-regex
+            doc:name="Validate productId format"
+            value="#[payload.productId]"
+            regex="^P[0-9]{11}$"
+            message="productId must be exactly 12 characters starting with P followed by 11 digits (e.g. P00000000001)"/>
+
+        <!-- Validate productId max length -->
+        <validation:validate-size
+            doc:name="Validate productId max 12 chars"
+            value="#[payload.productId]"
+            min="12"
+            max="12"
+            message="productId must be exactly 12 characters"/>
+
+        <!-- Validate productCode format -->
+        <validation:matches-regex
+            doc:name="Validate productCode format"
+            value="#[payload.productCode]"
+            regex="^[A-Z0-9]{3,20}$"
+            message="productCode must be 3-20 uppercase alphanumeric characters (e.g. XYZ12345)"/>
+
+        <!-- Validate currencyCode -->
+        <validation:matches-regex
+            doc:name="Validate currencyCode"
+            value="#[payload.currencyCode]"
+            regex="^[A-Z]{3}$"
+            message="currencyCode must be exactly 3 uppercase letters (ISO 4217, e.g. USD, INR, EUR)"/>
+
+        <!-- Validate productPrice >= 0 -->
+        <validation:is-true
+            doc:name="Validate productPrice non-negative"
+            expression="#[payload.productPrice >= 0]"
+            message="productPrice must be a non-negative number"/>
+
+        <!-- Validate productName not empty -->
+        <validation:is-not-blank-string
+            doc:name="Validate productName not blank"
+            value="#[payload.productName]"
+            message="productName must not be blank"/>
+
+    </sub-flow>
+
+    <!-- ============================================================
+         CREATE PRODUCT SUB-FLOW
+         ============================================================ -->
+    <sub-flow name="create-product-sub-flow" doc:name="Create Product Sub Flow">
+
+        <!-- Save original request payload -->
+        <set-variable variableName="createRequest" value="#[payload]" doc:name="Save Create Request"/>
+
+        <!-- Transform to Salesforce Product2 format -->
+        <ee:transform doc:name="Transform to SF Product2">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/java
+---
+[{
+    ExternalId__c: vars.createRequest.productId,
+    Name: vars.createRequest.productName,
+    ProductCode: vars.createRequest.productCode,
+    Description: vars.createRequest.description default "",
+    CurrencyCode__c: vars.createRequest.currencyCode default "USD",
+    ProductPrice__c: vars.createRequest.productPrice
+}]]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <!-- Create in Salesforce -->
+        <salesforce:create
+            doc:name="Create Product2 in Salesforce"
+            config-ref="Salesforce_Config"
+            type="Product2">
+            <salesforce:records>#[payload]</salesforce:records>
+        </salesforce:create>
+
+        <!-- Save Salesforce response -->
+        <set-variable variableName="sfCreateResult" value="#[payload]" doc:name="Save SF Result"/>
+
+        <!-- Check for Salesforce errors -->
+        <choice doc:name="Check SF Create Result">
+            <when expression="#[vars.sfCreateResult[0].success == false]">
+                <raise-error type="PRODUCT:SF_CREATE_FAILED"
+                    description="#[vars.sfCreateResult[0].errors[0].message default 'Salesforce create failed. Possible duplicate productId or productCode.']"/>
+            </when>
+            <otherwise>
+                <logger level="DEBUG" doc:name="SF Create succeeded"
+                    message='#["Salesforce create succeeded. ID=" ++ (vars.sfCreateResult[0].id default "N/A")]'/>
+            </otherwise>
+        </choice>
+
+        <!-- Optionally convert price if not USD -->
+        <set-variable variableName="targetCurrency" value="#[vars.createRequest.currencyCode default 'USD']" doc:name="Set Target Currency"/>
+
+        <choice doc:name="Convert price if needed">
+            <when expression="#[vars.targetCurrency != 'USD']">
+                <flow-ref name="currency-conversion-sub-flow" doc:name="Convert Currency"/>
+                <set-variable variableName="convertedPrice" value="#[payload.convertedPrice]" doc:name="Save Converted Price"/>
+            </when>
+            <otherwise>
+                <set-variable variableName="convertedPrice" value="#[vars.createRequest.productPrice]" doc:name="Same Currency - No Conversion"/>
+            </otherwise>
+        </choice>
+
+        <!-- Build response -->
+        <ee:transform doc:name="Build Create Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    salesforceId: vars.sfCreateResult[0].id,
+    productId: vars.createRequest.productId,
+    productName: vars.createRequest.productName,
+    productCode: vars.createRequest.productCode,
+    description: vars.createRequest.description default "",
+    currencyCode: vars.targetCurrency,
+    productPrice: vars.convertedPrice >> 2,
+    originalCurrencyCode: vars.createRequest.currencyCode default "USD",
+    originalPrice: vars.createRequest.productPrice >> 2
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+    </sub-flow>
+
+    <!-- ============================================================
+         GET ALL PRODUCTS SUB-FLOW
+         ============================================================ -->
+    <sub-flow name="get-all-products-sub-flow" doc:name="Get All Products Sub Flow">
+
+        <!-- Capture query parameters -->
+        <set-variable variableName="limitParam"
+            value="#[(attributes.queryParams.limit default '10') as Number]"
+            doc:name="Set Limit"/>
+        <set-variable variableName="offsetParam"
+            value="#[(attributes.queryParams.offset default '0') as Number]"
+            doc:name="Set Offset"/>
+        <set-variable variableName="requestedCurrency"
+            value="#[upper(attributes.queryParams.currencyCode default 'USD')]"
+            doc:name="Set Requested Currency"/>
+
+        <!-- Validate limit/offset ranges -->
+        <validation:is-true
+            doc:name="Validate limit 1-100"
+            expression="#[vars.limitParam >= 1 and vars.limitParam <= 100]"
+            message="limit must be between 1 and 100"/>
+        <validation:is-true
+            doc:name="Validate offset >= 0"
+            expression="#[vars.offsetParam >= 0]"
+            message="offset must be 0 or greater"/>
+
+        <!-- SOQL Query with LIMIT/OFFSET for pagination -->
+        <salesforce:query doc:name="SOQL Query Products" config-ref="Salesforce_Config">
+            <salesforce:salesforce-query><![CDATA[
+                SELECT Id, ExternalId__c, Name, ProductCode, Description,
+                       CurrencyCode__c, ProductPrice__c
+                FROM Product2
+                WHERE IsActive = true
+                ORDER BY Name ASC
+                LIMIT :limitParam OFFSET :offsetParam
+            ]]></salesforce:salesforce-query>
+            <salesforce:parameters><![CDATA[#[output application/java --- { "limitParam": vars.limitParam, "offsetParam": vars.offsetParam }]]]></salesforce:parameters>
+        </salesforce:query>
+
+        <set-variable variableName="sfProducts" value="#[payload]" doc:name="Save SF Products"/>
+
+        <!-- Count total records for pagination metadata -->
+        <salesforce:query doc:name="SOQL Count Total" config-ref="Salesforce_Config">
+            <salesforce:salesforce-query><![CDATA[
+                SELECT COUNT() FROM Product2 WHERE IsActive = true
+            ]]></salesforce:salesforce-query>
+        </salesforce:query>
+
+        <set-variable variableName="totalCount" value="#[payload[0].expr0 default 0]" doc:name="Save Total Count"/>
+
+        <!-- Process each product with currency conversion -->
+        <ee:transform doc:name="Transform Products List">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var targetCurrency = vars.requestedCurrency
+var products = vars.sfProducts
+---
+{
+    totalRecords: vars.totalCount,
+    pageSize: vars.limitParam,
+    pageOffset: vars.offsetParam,
+    currencyCode: targetCurrency,
+    products: products map (product, index) -> {
+        salesforceId: product.Id,
+        productId: product.ExternalId__c default "",
+        productName: product.Name default "",
+        productCode: product.ProductCode default "",
+        description: product.Description default "",
+        originalCurrencyCode: product.CurrencyCode__c default "USD",
+        originalPrice: product.ProductPrice__c >> 2,
+        currencyCode: targetCurrency,
+        productPrice: product.ProductPrice__c >> 2,
+        "_needsConversion": (product.CurrencyCode__c default "USD") != targetCurrency,
+        "_originalStoredPrice": product.ProductPrice__c,
+        "_storedCurrency": product.CurrencyCode__c default "USD"
+    }
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <set-variable variableName="productListIntermediate" value="#[payload]" doc:name="Save Intermediate List"/>
+
+        <!-- Convert prices that need conversion -->
+        <flow-ref name="batch-currency-conversion-sub-flow" doc:name="Batch Convert Prices"/>
+
+    </sub-flow>
+
+    <!-- ============================================================
+         BATCH CURRENCY CONVERSION SUB-FLOW
+         Converts all products that need currency conversion
+         ============================================================ -->
+    <sub-flow name="batch-currency-conversion-sub-flow" doc:name="Batch Currency Conversion">
+
+        <set-variable variableName="convertedProducts" value="#[[]]" doc:name="Init Converted Products List"/>
+
+        <foreach doc:name="For Each Product" collection="#[vars.productListIntermediate.products]">
+
+            <choice doc:name="Needs Conversion?">
+                <when expression="#[payload._needsConversion == true]">
+
+                    <!-- Store current product for reference -->
+                    <set-variable variableName="currentProduct" value="#[payload]" doc:name="Save Current Product"/>
+                    <set-variable variableName="conversionAmount" value="#[payload._originalStoredPrice]" doc:name="Set Amount for Conversion"/>
+                    <set-variable variableName="conversionFromCurrency" value="#[payload._storedCurrency]" doc:name="Set From Currency"/>
+                    <set-variable variableName="targetCurrency" value="#[vars.requestedCurrency]" doc:name="Set To Currency"/>
+
+                    <flow-ref name="currency-conversion-sub-flow" doc:name="Call Currency Conversion"/>
+
+                    <set-variable variableName="convertedPrice" value="#[payload.convertedPrice]" doc:name="Save Converted Price"/>
+
+                    <!-- Rebuild product with converted price -->
+                    <ee:transform doc:name="Rebuild Product with Converted Price">
+                        <ee:message>
+                            <ee:set-payload><![CDATA[%dw 2.0
+output application/java
+---
+{
+    salesforceId: vars.currentProduct.salesforceId,
+    productId: vars.currentProduct.productId,
+    productName: vars.currentProduct.productName,
+    productCode: vars.currentProduct.productCode,
+    description: vars.currentProduct.description,
+    currencyCode: vars.requestedCurrency,
+    productPrice: vars.convertedPrice >> 2,
+    originalCurrencyCode: vars.currentProduct.originalCurrencyCode,
+    originalPrice: vars.currentProduct.originalPrice
+}]]></ee:set-payload>
+                        </ee:message>
+                    </ee:transform>
+
+                </when>
+                <otherwise>
+                    <!-- No conversion needed, clean up internal fields -->
+                    <ee:transform doc:name="Clean Product Fields">
+                        <ee:message>
+                            <ee:set-payload><![CDATA[%dw 2.0
+output application/java
+---
+{
+    salesforceId: payload.salesforceId,
+    productId: payload.productId,
+    productName: payload.productName,
+    productCode: payload.productCode,
+    description: payload.description,
+    currencyCode: payload.currencyCode,
+    productPrice: payload.productPrice,
+    originalCurrencyCode: payload.originalCurrencyCode,
+    originalPrice: payload.originalPrice
+}]]></ee:set-payload>
+                        </ee:message>
+                    </ee:transform>
+                </otherwise>
+            </choice>
+
+            <!-- Append to converted products list -->
+            <set-variable variableName="convertedProducts"
+                value="#[vars.convertedProducts + [payload]]"
+                doc:name="Append to Converted List"/>
+
+        </foreach>
+
+        <!-- Build final response -->
+        <ee:transform doc:name="Build Final Product List Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    totalRecords: vars.productListIntermediate.totalRecords,
+    pageSize: vars.productListIntermediate.pageSize,
+    pageOffset: vars.productListIntermediate.pageOffset,
+    currencyCode: vars.requestedCurrency,
+    products: vars.convertedProducts
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+    </sub-flow>
+
+    <!-- ============================================================
+         UPDATE PRODUCT SUB-FLOW
+         ============================================================ -->
+    <sub-flow name="update-product-sub-flow" doc:name="Update Product Sub Flow">
+
+        <set-variable variableName="updatePayload" value="#[payload]" doc:name="Save Update Payload"/>
+        <set-variable variableName="updateProductId" value="#[attributes.uriParams.productId]" doc:name="Save Product ID"/>
+
+        <!-- Lookup product by ExternalId -->
+        <salesforce:query doc:name="Find Product by ExternalId" config-ref="Salesforce_Config">
+            <salesforce:salesforce-query><![CDATA[
+                SELECT Id, ExternalId__c, Name, ProductCode, Description,
+                       CurrencyCode__c, ProductPrice__c
+                FROM Product2
+                WHERE ExternalId__c = :productId AND IsActive = true
+                LIMIT 1
+            ]]></salesforce:salesforce-query>
+            <salesforce:parameters><![CDATA[#[output application/java --- { "productId": vars.updateProductId }]]]></salesforce:parameters>
+        </salesforce:query>
+
+        <!-- Check product exists -->
+        <choice doc:name="Product exists?">
+            <when expression="#[isEmpty(payload)]">
+                <raise-error type="PRODUCT:NOT_FOUND"
+                    description="#['Product not found with productId: ' ++ vars.updateProductId]"/>
+            </when>
+            <otherwise>
+                <set-variable variableName="existingProduct" value="#[payload[0]]" doc:name="Save Existing Product"/>
+            </otherwise>
+        </choice>
+
+        <!-- Build update record (only update provided fields) -->
+        <ee:transform doc:name="Build SF Update Record">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/java
+var req = vars.updatePayload
+var existing = vars.existingProduct
+---
+[{
+    Id: existing.Id,
+    Name: req.productName default existing.Name,
+    Description: req.description default existing.Description,
+    CurrencyCode__c: upper(req.currencyCode default existing.CurrencyCode__c),
+    ProductPrice__c: req.productPrice default existing.ProductPrice__c
+}]]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <!-- Perform Salesforce update -->
+        <salesforce:update doc:name="Update Product2 in Salesforce"
+                           config-ref="Salesforce_Config"
+                           type="Product2">
+            <salesforce:records>#[payload]</salesforce:records>
+        </salesforce:update>
+
+        <set-variable variableName="sfUpdateResult" value="#[payload]" doc:name="Save SF Update Result"/>
+
+        <choice doc:name="Check SF Update Result">
+            <when expression="#[vars.sfUpdateResult[0].success == false]">
+                <raise-error type="PRODUCT:SF_UPDATE_FAILED"
+                    description="#[vars.sfUpdateResult[0].errors[0].message default 'Salesforce update failed']"/>
+            </when>
+            <otherwise>
+                <logger level="DEBUG" doc:name="SF Update succeeded" message="Salesforce update successful"/>
+            </otherwise>
+        </choice>
+
+        <!-- Build response from merged data -->
+        <ee:transform doc:name="Build Update Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var req = vars.updatePayload
+var existing = vars.existingProduct
+var finalPrice = req.productPrice default existing.ProductPrice__c
+var finalCurrency = upper(req.currencyCode default existing.CurrencyCode__c)
+---
+{
+    salesforceId: existing.Id,
+    productId: vars.updateProductId,
+    productName: req.productName default existing.Name,
+    productCode: existing.ProductCode,
+    description: req.description default (existing.Description default ""),
+    currencyCode: finalCurrency,
+    productPrice: finalPrice >> 2,
+    originalCurrencyCode: existing.CurrencyCode__c,
+    originalPrice: existing.ProductPrice__c >> 2
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+    </sub-flow>
+
+    <!-- ============================================================
+         DELETE PRODUCT SUB-FLOW
+         ============================================================ -->
+    <sub-flow name="delete-product-sub-flow" doc:name="Delete Product Sub Flow">
+
+        <set-variable variableName="deleteProductId" value="#[attributes.uriParams.productId]" doc:name="Save Product ID"/>
+
+        <!-- Lookup Salesforce record by ExternalId -->
+        <salesforce:query doc:name="Find Product by ExternalId" config-ref="Salesforce_Config">
+            <salesforce:salesforce-query><![CDATA[
+                SELECT Id, ExternalId__c, Name FROM Product2
+                WHERE ExternalId__c = :productId AND IsActive = true
+                LIMIT 1
+            ]]></salesforce:salesforce-query>
+            <salesforce:parameters><![CDATA[#[output application/java --- { "productId": vars.deleteProductId }]]]></salesforce:parameters>
+        </salesforce:query>
+
+        <choice doc:name="Product exists?">
+            <when expression="#[isEmpty(payload)]">
+                <raise-error type="PRODUCT:NOT_FOUND"
+                    description="#['Product not found with productId: ' ++ vars.deleteProductId]"/>
+            </when>
+            <otherwise>
+                <set-variable variableName="sfRecordId" value="#[payload[0].Id]" doc:name="Save SF Record ID"/>
+            </otherwise>
+        </choice>
+
+        <!-- Hard delete (or use soft-delete: update IsActive=false for audit trail) -->
+        <salesforce:delete doc:name="Delete Product2 from Salesforce" config-ref="Salesforce_Config">
+            <salesforce:ids><![CDATA[#[output application/java --- [vars.sfRecordId]]]]></salesforce:ids>
+        </salesforce:delete>
+
+        <set-variable variableName="sfDeleteResult" value="#[payload]" doc:name="Save SF Delete Result"/>
+
+        <choice doc:name="Check SF Delete Result">
+            <when expression="#[vars.sfDeleteResult[0].success == false]">
+                <raise-error type="PRODUCT:SF_DELETE_FAILED"
+                    description="#[vars.sfDeleteResult[0].errors[0].message default 'Salesforce delete failed']"/>
+            </when>
+            <otherwise>
+                <logger level="DEBUG" doc:name="Delete succeeded" message="Salesforce delete successful"/>
+            </otherwise>
+        </choice>
+
+        <ee:transform doc:name="Build Delete Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    message: "Product deleted successfully",
+    productId: vars.deleteProductId,
+    deletedAt: now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"}
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+    </sub-flow>
+
+    <!-- ============================================================
+         CURRENCY CONVERSION SUB-FLOW
+         Calls the Currency Conversion SAPI/Proxy
+         Input vars: conversionAmount, conversionFromCurrency, targetCurrency
+         ============================================================ -->
+    <sub-flow name="currency-conversion-sub-flow" doc:name="Currency Conversion Sub Flow">
+
+        <logger level="DEBUG" doc:name="Log Currency Conversion Call"
+            message='#["[CURRENCY-CONVERSION] from=" ++ (vars.conversionFromCurrency default "USD") ++ " to=" ++ (vars.targetCurrency default "USD") ++ " amount=" ++ (vars.conversionAmount as String default "0")]'/>
+
+        <!-- Call Currency Exchange API -->
+        <http:request
+            method="GET"
+            config-ref="Currency_SAPI_Request_Config"
+            doc:name="Call Currency Conversion API"
+            path="/"
+            responseTimeout="10000">
+            <http:query-params><![CDATA[#[output application/java ---
+            {
+                "from": vars.conversionFromCurrency default "USD",
+                "to": vars.targetCurrency default "USD",
+                "amount": vars.conversionAmount as String default "1"
+            }]]]></http:query-params>
+        </http:request>
+
+        <set-variable variableName="currencyApiResponse" value="#[payload]" doc:name="Save Currency API Response"/>
+
+        <!-- Parse and round to 2 decimal places -->
+        <ee:transform doc:name="Extract and Round Converted Price">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/java
+var rate = payload.rate default 1.0
+var amount = vars.conversionAmount default 0
+var converted = (amount * rate) >> 2
+---
+{
+    convertedPrice: converted,
+    fromCurrency: vars.conversionFromCurrency default "USD",
+    toCurrency: vars.targetCurrency default "USD",
+    exchangeRate: rate
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+    </sub-flow>
+
+</mule>

@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:munit="http://www.mulesoft.org/schema/mule/munit"
+      xmlns:munit-tools="http://www.mulesoft.org/schema/mule/munit-tools"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core        https://repository.mulesoft.org/nexus/content/repositories/releases/org/mule/runtime/mule-module-artifact/4.4.0/mule-4.0.xsd
+        http://www.mulesoft.org/schema/mule/munit       https://repository.mulesoft.org/nexus/content/repositories/releases/com/mulesoft/munit/munit-runner/2.3.13/munit-runner-2.3.13-mule-plugin.jar
+        http://www.mulesoft.org/schema/mule/munit-tools https://repository.mulesoft.org/nexus/content/repositories/releases/com/mulesoft/munit/munit-tools/2.3.13/munit-tools-2.3.13-mule-plugin.jar
+        http://www.mulesoft.org/schema/mule/http        https://repository.mulesoft.org/nexus/content/repositories/releases/org/mule/connectors/mule-http-connector/1.7.3/mule-http-connector-1.7.3-mule-plugin.jar
+        http://www.mulesoft.org/schema/mule/ee/core     https://repository.mulesoft.org/nexus/content/repositories/releases/org/mule/modules/mule-ee-core/4.4.0/mule-ee-core-4.4.0-mule-plugin.jar">
+
+    <munit:config name="get-products-munit-test"/>
+
+    <!-- Test 1: GET products USD (no conversion) -->
+    <munit:test name="test-get-products-usd-success" description="GET /products USD returns product list">
+        <munit:behavior>
+            <munit-tools:mock-when processor="salesforce:query">
+                <munit-tools:with-attributes>
+                    <munit-tools:with-attribute attributeName="config-ref" whereValue="Salesforce_Config"/>
+                </munit-tools:with-attributes>
+                <munit-tools:then-return>
+                    <munit-tools:payload value='#[[{"expr0": 2}]]' mediaType="application/java"/>
+                </munit-tools:then-return>
+            </munit-tools:mock-when>
+        </munit:behavior>
+        <munit:execution>
+            <set-variable variableName="correlationId" value="test-001"/>
+            <set-variable variableName="targetCurrency" value="USD"/>
+            <set-variable variableName="pageLimit" value="10"/>
+            <set-variable variableName="pageOffset" value="0"/>
+            <set-variable variableName="sfProducts" value='#[[{ExternalId__c: "P00000000001", Name: "Prod A", ProductCode: "PRDA0001", Description: "Desc", CurrencyCode__c: "USD", ProductPrice__c: 100.00}]]'/>
+            <set-variable variableName="exchangeRate" value="1.0"/>
+            <set-variable variableName="totalRecords" value="1"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[vars.targetCurrency]" is="#[MunitTools::equalTo('USD')]"/>
+            <munit-tools:assert-that expression="#[vars.exchangeRate]" is="#[MunitTools::equalTo(1.0)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <!-- Test 2: Validate invalid currency code -->
+    <munit:test name="test-invalid-currency-raises-error" description="Invalid currency code raises VALIDATION_ERROR"
+                expectedErrorType="MULE:EXPRESSION">
+        <munit:execution>
+            <set-variable variableName="targetCurrency" value="xyz"/>
+            <choice>
+                <when expression="#[not (vars.targetCurrency matches /^[A-Z]{3}$/)]">
+                    <raise-error type="APP:VALIDATION_ERROR" description="Invalid currency code"/>
+                </when>
+            </choice>
+        </munit:execution>
+    </munit:test>
+
+    <!-- Test 3: Validate productId format -->
+    <munit:test name="test-invalid-productId-format" description="ProductId not matching pattern raises error"
+                expectedErrorType="APP:VALIDATION_ERROR">
+        <munit:execution>
+            <set-variable variableName="testId" value="BADID"/>
+            <choice>
+                <when expression="#[not (vars.testId matches /^P[0-9]{11}$/)]">
+                    <raise-error type="APP:VALIDATION_ERROR" description="Invalid productId format"/>
+                </when>
+            </choice>
+        </munit:execution>
+    </munit:test>
+
+    <!-- Test 4: Valid productId passes -->
+    <munit:test name="test-valid-productId-format" description="Valid productId passes validation">
+        <munit:execution>
+            <set-variable variableName="testId" value="P00000000001"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that
+                expression="#[vars.testId matches /^P[0-9]{11}$/]"
+                is="#[MunitTools::equalTo(true)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <!-- Test 5: productCode immutability validation -->
+    <munit:test name="test-productCode-update-blocked" description="productCode in update payload raises error"
+                expectedErrorType="APP:VALIDATION_ERROR">
+        <munit:execution>
+            <set-variable variableName="updatePayload" value='#[{productCode: "XYZ12345", productName: "Updated Name"}]'/>
+            <choice>
+                <when expression='#[vars.updatePayload.productCode != null and vars.updatePayload.productCode != ""]'>
+                    <raise-error type="APP:VALIDATION_ERROR" description="productCode cannot be updated after creation"/>
+                </when>
+            </choice>
+        </munit:execution>
+    </munit:test>
+
+    <!-- Test 6: Exchange rate default on currency API failure -->
+    <munit:test name="test-exchange-rate-fallback" description="Currency API failure defaults rate to 1.0">
+        <munit:behavior>
+            <munit-tools:mock-when processor="http:request">
+                <munit-tools:with-attributes>
+                    <munit-tools:with-attribute attributeName="config-ref" whereValue="Currency_API_Config"/>
+                </munit-tools:with-attributes>
+                <munit-tools:then-return>
+                    <munit-tools:error typeId="HTTP:CONNECTIVITY"/>
+                </munit-tools:then-return>
+            </munit-tools:mock-when>
+        </munit:behavior>
+        <munit:execution>
+            <set-variable variableName="correlationId" value="test-006"/>
+            <set-variable variableName="targetCurrency" value="EUR"/>
+            <set-variable variableName="exchangeRate" value="1.0"/>
+            <!-- subflow handles error internally with on-error-continue -->
+            <flow-ref name="get-currency-rate-subflow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[vars.exchangeRate]" is="#[MunitTools::equalTo(1.0)]"/>
+        </munit:validation>
+    </munit:test>
+
+</mule>

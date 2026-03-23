@@ -1,0 +1,27 @@
+# ====================================================
+# DEV Environment Properties
+# ====================================================
+http:
+  host: "0.0.0.0"
+  port: "8081"
+
+salesforce:
+  username: "your_sf_username@example.com"
+  password: "![ENCRYPTED_PASSWORD]"
+  securityToken: "![ENCRYPTED_TOKEN]"
+  url: "https://login.salesforce.com/services/Soap/u/58.0"
+
+currency:
+  sapi:
+    host: "0.0.0.0"
+    port: "8081"
+    protocol: "HTTP"
+
+enc:
+  key: "${enc.key}"
+
+mule:
+  env: "dev"
+
+logging:
+  level: "DEBUG"

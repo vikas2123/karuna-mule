@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core    https://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http    https://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/ee/core https://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!--
+        Currency Conversion SAPI / Proxy
+        Wraps the external Currency Exchange API to add:
+        - Governance (client ID enforcement via Anypoint Platform policy)
+        - Input validation
+        - Logging
+        - Response normalisation
+        
+        External API: https://currency-exchange-api-v1-esulbe.5sc6y6-3.usa-e2.cloudhub.io/exchange
+        Query params: from=USD&to=INR&amount=100
+        Response: { "from": "USD", "to": "INR", "rate": 83.12, "convertedAmount": 8312.00 }
+    -->
+
+    <!-- HTTP Request Config - External Currency API -->
+    <http:request-config name="External_Currency_API_Config"
+                         doc:name="External Currency API Config"
+                         basePath="/exchange">
+        <http:request-connection
+            host="currency-exchange-api-v1-esulbe.5sc6y6-3.usa-e2.cloudhub.io"
+            port="443"
+            protocol="HTTPS"/>
+    </http:request-config>
+
+    <!-- SAPI Listener - exposes /api/v1/currency/exchange internally -->
+    <flow name="currency-sapi-flow" doc:name="Currency Conversion SAPI Flow">
+        <http:listener
+            config-ref="HTTP_Listener_Config"
+            path="/api/v1/currency/exchange"
+            doc:name="Currency SAPI Listener"
+            allowedMethods="GET"/>
+
+        <logger level="INFO" doc:name="Log Currency Request"
+            message='#["[CURRENCY-SAPI] from=" ++ (attributes.queryParams.from default "USD") ++ " to=" ++ (attributes.queryParams.to default "USD") ++ " amount=" ++ (attributes.queryParams.amount default "1")]'/>
+
+        <!-- Validate required params -->
+        <choice doc:name="Validate params">
+            <when expression="#[attributes.queryParams.from == null or attributes.queryParams.to == null]">
+                <set-variable variableName="httpStatus" value="400" doc:name="Set 400"/>
+                <ee:transform doc:name="Build validation error">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    errorCode: "BAD_REQUEST",
+    message: "Query parameters 'from' and 'to' are required.",
+    timestamp: now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+    correlationId: correlationId
+}]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </when>
+            <otherwise>
+                <!-- Call External Currency API -->
+                <http:request
+                    method="GET"
+                    config-ref="External_Currency_API_Config"
+                    doc:name="Call External Currency API"
+                    path="/"
+                    responseTimeout="8000">
+                    <http:query-params><![CDATA[#[output application/java --- {
+                        "from": attributes.queryParams.from,
+                        "to": attributes.queryParams.to,
+                        "amount": attributes.queryParams.amount default "1"
+                    }]]]></http:query-params>
+                </http:request>
+
+                <!-- Normalise and pass through -->
+                <ee:transform doc:name="Normalise Currency Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var rawAmount = attributes.queryParams.amount default "1"
+var amount = rawAmount as Number
+var rate = payload.rate default (payload.convertedAmount / amount)
+var converted = (amount * rate) >> 2
+---
+{
+    from: attributes.queryParams.from,
+    to: attributes.queryParams.to,
+    amount: amount,
+    rate: rate,
+    convertedPrice: converted
+}]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+
+                <logger level="INFO" doc:name="Log Currency Response"
+                    message='#["[CURRENCY-SAPI-OK] rate=" ++ (payload.rate as String default "N/A")]'/>
+            </otherwise>
+        </choice>
+
+        <error-handler>
+            <on-error-propagate type="HTTP:CONNECTIVITY, HTTP:TIMEOUT" doc:name="Handle External API Error" logException="true">
+                <set-variable variableName="httpStatus" value="503" doc:name="Set 503"/>
+                <ee:transform doc:name="Build 503 Error">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    errorCode: "SERVICE_UNAVAILABLE",
+    message: "External currency conversion API is unreachable.",
+    timestamp: now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+    correlationId: correlationId
+}]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-propagate>
+            <on-error-propagate type="ANY" doc:name="Handle Any Error" logException="true">
+                <set-variable variableName="httpStatus" value="500" doc:name="Set 500"/>
+                <ee:transform doc:name="Build 500 Error">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    errorCode: "INTERNAL_SERVER_ERROR",
+    message: "Currency conversion failed: " ++ (error.description default "Unknown error"),
+    timestamp: now() as String {format: "yyyy-MM-dd'T'HH:mm:ss'Z'"},
+    correlationId: correlationId
+}]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-propagate>
+        </error-handler>
+    </flow>
+
+</mule>

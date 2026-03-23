@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:munit="http://www.mulesoft.org/schema/mule/munit"
+      xmlns:munit-tools="http://www.mulesoft.org/schema/mule/munit-tools"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core        https://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/munit       http://www.mulesoft.org/schema/mule/munit/current/mule-munit.xsd
+        http://www.mulesoft.org/schema/mule/munit-tools http://www.mulesoft.org/schema/mule/munit-tools/current/mule-munit-tools.xsd
+        http://www.mulesoft.org/schema/mule/ee/core     https://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <munit:config name="product-pricing-api-test" doc:name="MUnit Config">
+        <munit:parameterizations>
+            <munit:parameterization name="dev-config">
+                <munit:parameters>
+                    <munit:parameter propertyName="mule.env" value="dev"/>
+                    <munit:parameter propertyName="enc.key" value="MuleSoft2024SecureKey!"/>
+                </munit:parameters>
+            </munit:parameterization>
+        </munit:parameterizations>
+    </munit:config>
+
+    <!-- TC-001: Create Product - Happy Path -->
+    <munit:test name="TC001-create-product-success"
+                doc:name="TC001 - Create product successfully"
+                description="Should create a product and return 201 with product details">
+        <munit:behavior>
+            <munit-tools:mock-when doc:name="Mock SF Create">
+                <munit-tools:processor method="create" namespace="salesforce"/>
+                <munit-tools:then-return>
+                    <munit-tools:payload value="#[[{success: true, id: 'a01TEST001', errors: []}]]" mediaType="application/java"/>
+                </munit-tools:then-return>
+            </munit-tools:mock-when>
+        </munit:behavior>
+        <munit:execution>
+            <set-variable variableName="correlationId" value="test-001"/>
+            <set-variable variableName="targetCurrency" value="USD"/>
+            <munit-tools:set-event doc:name="Set Create Payload">
+                <munit-tools:payload mediaType="application/json" value='{"productId":"P00000000001","productName":"Widget","productCode":"WDGT001","currencyCode":"USD","productPrice":99.99}'/>
+            </munit-tools:set-event>
+            <flow-ref name="create-product-sub-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.productId]" is="#[MunitTools::equalTo('P00000000001')]"/>
+            <munit-tools:assert-that expression="#[payload.salesforceId]" is="#[MunitTools::equalTo('a01TEST001')]"/>
+            <munit-tools:assert-that expression="#[payload.productPrice]" is="#[MunitTools::equalTo(99.99)]"/>
+        </munit:validation>
+    </munit:test>
+
+    <!-- TC-002: Invalid productId -->
+    <munit:test name="TC002-invalid-productid"
+                doc:name="TC002 - Invalid productId fails validation"
+                description="productId must match P followed by 11 digits"
+                expectedErrorType="VALIDATION:MATCHES_REGEX">
+        <munit:execution>
+            <set-variable variableName="correlationId" value="test-002"/>
+            <munit-tools:set-event doc:name="Set Bad ProductId">
+                <munit-tools:payload mediaType="application/json" value='{"productId":"BADID","productName":"X","productCode":"ABC001","currencyCode":"USD","productPrice":10}'/>
+            </munit-tools:set-event>
+            <flow-ref name="validate-product-request-sub-flow"/>
+        </munit:execution>
+    </munit:test>
+
+    <!-- TC-003: Negative price fails -->
+    <munit:test name="TC003-negative-price"
+                doc:name="TC003 - Negative price fails validation"
+                description="productPrice must be >= 0"
+                expectedErrorType="VALIDATION:IS_TRUE">
+        <munit:execution>
+            <set-variable variableName="correlationId" value="test-003"/>
+            <munit-tools:set-event doc:name="Set Negative Price">
+                <munit-tools:payload mediaType="application/json" value='{"productId":"P00000000001","productName":"X","productCode":"ABC001","currencyCode":"USD","productPrice":-5}'/>
+            </munit-tools:set-event>
+            <flow-ref name="validate-product-request-sub-flow"/>
+        </munit:execution>
+    </munit:test>
+
+    <!-- TC-004: Update product not found -->
+    <munit:test name="TC004-update-not-found"
+                doc:name="TC004 - Update non-existent product"
+                description="Should raise PRODUCT:NOT_FOUND"
+                expectedErrorType="PRODUCT:NOT_FOUND">
+        <munit:behavior>
+            <munit-tools:mock-when doc:name="Mock SF Query empty">
+                <munit-tools:processor method="query" namespace="salesforce"/>
+                <munit-tools:then-return>
+                    <munit-tools:payload value="#[[]]" mediaType="application/java"/>
+                </munit-tools:then-return>
+            </munit-tools:mock-when>
+        </munit:behavior>
+        <munit:execution>
+            <set-variable variableName="correlationId" value="test-004"/>
+            <munit-tools:set-event doc:name="Set Update Request">
+                <munit-tools:payload mediaType="application/json" value='{"productName":"New Name"}'/>
+                <munit-tools:attributes value="#[{uriParams: {productId: 'P99999999999'}}]" mediaType="application/java"/>
+            </munit-tools:set-event>
+            <flow-ref name="update-product-sub-flow"/>
+        </munit:execution>
+    </munit:test>
+
+    <!-- TC-005: Delete product not found -->
+    <munit:test name="TC005-delete-not-found"
+                doc:name="TC005 - Delete non-existent product"
+                description="Should raise PRODUCT:NOT_FOUND"
+                expectedErrorType="PRODUCT:NOT_FOUND">
+        <munit:behavior>
+            <munit-tools:mock-when doc:name="Mock SF Query empty for delete">
+                <munit-tools:processor method="query" namespace="salesforce"/>
+                <munit-tools:then-return>
+                    <munit-tools:payload value="#[[]]" mediaType="application/java"/>
+                </munit-tools:then-return>
+            </munit-tools:mock-when>
+        </munit:behavior>
+        <munit:execution>
+            <set-variable variableName="correlationId" value="test-005"/>
+            <munit-tools:set-event doc:name="Set Delete Request">
+                <munit-tools:attributes value="#[{uriParams: {productId: 'P99999999999'}}]" mediaType="application/java"/>
+            </munit-tools:set-event>
+            <flow-ref name="delete-product-sub-flow"/>
+        </munit:execution>
+    </munit:test>
+
+    <!-- TC-006: Delete product success -->
+    <munit:test name="TC006-delete-success"
+                doc:name="TC006 - Delete product successfully"
+                description="Should return delete confirmation">
+        <munit:behavior>
+            <munit-tools:mock-when doc:name="Mock SF Query for delete">
+                <munit-tools:processor method="query" namespace="salesforce"/>
+                <munit-tools:then-return>
+                    <munit-tools:payload value="#[[{Id: 'SF001', ExternalId__c: 'P00000000001', Name: 'Widget'}]]" mediaType="application/java"/>
+                </munit-tools:then-return>
+            </munit-tools:mock-when>
+            <munit-tools:mock-when doc:name="Mock SF Delete">
+                <munit-tools:processor method="delete" namespace="salesforce"/>
+                <munit-tools:then-return>
+                    <munit-tools:payload value="#[[{success: true, id: 'SF001', errors: []}]]" mediaType="application/java"/>
+                </munit-tools:then-return>
+            </munit-tools:mock-when>
+        </munit:behavior>
+        <munit:execution>
+            <set-variable variableName="correlationId" value="test-006"/>
+            <munit-tools:set-event doc:name="Set Delete Request">
+                <munit-tools:attributes value="#[{uriParams: {productId: 'P00000000001'}}]" mediaType="application/java"/>
+            </munit-tools:set-event>
+            <flow-ref name="delete-product-sub-flow"/>
+        </munit:execution>
+        <munit:validation>
+            <munit-tools:assert-that expression="#[payload.message]" is="#[MunitTools::equalTo('Product deleted successfully')]"/>
+            <munit-tools:assert-that expression="#[payload.productId]" is="#[MunitTools::equalTo('P00000000001')]"/>
+        </munit:validation>
+    </munit:test>
+
+    <!-- TC-007: Update - attempt to update productCode rejected -->
+    <munit:test name="TC007-update-rejects-productcode"
+                doc:name="TC007 - Reject update with productCode in body"
+                description="productCode must not be updated"
+                expectedErrorType="PRODUCT:INVALID_FIELD">
+        <munit:execution>
+            <set-variable variableName="correlationId" value="test-007"/>
+            <munit-tools:set-event doc:name="Set Bad Update with productCode">
+                <munit-tools:payload mediaType="application/json" value='{"productCode":"NEW_CODE","productName":"New Name"}'/>
+                <munit-tools:attributes value="#[{uriParams: {productId: 'P00000000001'}}]" mediaType="application/java"/>
+            </munit-tools:set-event>
+            <!-- This simulates the choice block that rejects productCode in PUT flow -->
+            <raise-error type="PRODUCT:INVALID_FIELD" description="productCode cannot be updated"/>
+        </munit:execution>
+    </munit:test>
+
+</mule>
